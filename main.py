@@ -1,92 +1,52 @@
 #!/usr/bin/env python3
-"""Publish the single growth line this program exists to deliver."""
+"""Persist a single growth proposal line."""
 
-from __future__ import annotations
-
-import os
-import sys
-import tempfile
 from pathlib import Path
+import os
 
-SENTENCE = (
+PROPOSAL = (
     "Make the weekly badge a two-person badge that mints only after you "
     "and one invited profile both check in on three of the same days, so "
     "every mint brings in a partner who has to keep returning to finish it."
 )
-OUTPUT_NAME = "entry.txt"
-FALLBACK_DIR = "/output"
-ENV_DIR = "MAKEFUN_OUTPUT_DIR"
-MIN_CHARS = 1
-MAX_CHARS = 240
-FILE_MODE = 0o644
+MAX_CHARS = 280
 
 
-def gate_payload(text: str) -> bytes:
-    """Return the exact payload bytes, or raise if the line breaks the gate."""
-    if not MIN_CHARS <= len(text) <= MAX_CHARS:
-        raise ValueError(f"line length {len(text)} outside {MIN_CHARS}-{MAX_CHARS}")
-    if not text.strip():
-        raise ValueError("line must contain visible characters")
-    if "\n" in text or "\r" in text:
-        raise ValueError("line must stay on one physical line")
-    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in text):
-        raise ValueError("line must not carry control characters")
-    return (text + "\n").encode("utf-8")
+def render_proposal():
+    if not PROPOSAL or len(PROPOSAL) > MAX_CHARS:
+        raise ValueError("proposal length is not allowed")
+    if PROPOSAL.count(".") != 1 or not PROPOSAL.endswith("."):
+        raise ValueError("proposal must be one sentence")
+    if PROPOSAL.strip() != PROPOSAL:
+        raise ValueError("proposal has surrounding whitespace")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in PROPOSAL):
+        raise ValueError("proposal contains a control character")
+    return PROPOSAL.encode("utf-8") + b"\n"
 
 
-def target_path() -> Path:
-    chosen = os.environ.get(ENV_DIR) or FALLBACK_DIR
-    return Path(chosen).expanduser() / OUTPUT_NAME
+def target_path():
+    folder = os.getenv("MAKEFUN_OUTPUT_DIR", "/output")
+    return Path(folder).expanduser() / "entry.txt"
 
 
-def sync_folder(folder: Path) -> None:
-    """Flush the directory entry so the rename itself survives a crash."""
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    descriptor = os.open(folder, flags)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
-def publish(destination: Path, payload: bytes) -> None:
-    """Write via a sibling temp file so readers never see a partial entry."""
-    folder = destination.parent
-    folder.mkdir(parents=True, exist_ok=True)
-    handle, staging = tempfile.mkstemp(dir=folder, prefix=".entry-", suffix=".tmp")
-    try:
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(staging, FILE_MODE)
-        os.replace(staging, destination)
-        sync_folder(folder)
-    except BaseException:
-        Path(staging).unlink(missing_ok=True)
-        raise
-
-
-def confirm(destination: Path, payload: bytes) -> None:
-    """Read the published file back and demand byte-for-byte equality."""
-    observed = destination.read_bytes()
-    mode = destination.stat().st_mode & 0o777
-    if mode != FILE_MODE:
-        raise OSError(f"published mode {mode:04o}, expected {FILE_MODE:04o}")
-    if observed != payload:
-        raise OSError(
-            f"read-back mismatch: {len(observed)} bytes on disk, "
-            f"{len(payload)} bytes intended"
-        )
-
-
-def main() -> int:
-    payload = gate_payload(SENTENCE)
+def store(payload):
     destination = target_path()
-    publish(destination, payload)
-    confirm(destination, payload)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = destination.with_name(destination.name + ".staging")
+    with staging.open("wb") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(staging, 0o644)
+    staging.replace(destination)
+    if destination.read_bytes() != payload:
+        raise OSError("stored proposal failed verification")
+
+
+def run():
+    store(render_proposal())
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(run())
